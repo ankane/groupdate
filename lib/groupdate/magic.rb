@@ -167,12 +167,13 @@ module Groupdate
       end
 
       def cast_result(result, multiple_groups)
+        caster = cast_method
         new_result = {}
         result.each do |k, v|
           if multiple_groups
-            k[group_index] = cast_method.call(k[group_index])
+            k[group_index] = caster.call(k[group_index])
           else
-            k = cast_method.call(k)
+            k = caster.call(k)
           end
           new_result[k] = v
         end
@@ -191,7 +192,14 @@ module Groupdate
       end
 
       def check_nils(result, multiple_groups, relation)
-        has_nils = multiple_groups ? (result.keys.first && result.keys.first[group_index].nil?) : result.key?(nil)
+        has_nils =
+          if multiple_groups
+            first_key = nil
+            result.each_key { |k| first_key = k; break }
+            first_key && first_key[group_index].nil?
+          else
+            result.key?(nil)
+          end
         if has_nils
           if time_zone_support?(relation)
             raise Groupdate::Error, "Invalid query - be sure to use a date or time column"

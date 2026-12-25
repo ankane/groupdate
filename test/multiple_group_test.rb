@@ -78,4 +78,36 @@ class MultipleGroupTest < Minitest::Test
     assert_equal ({["Sun", 1] => 1}), User.group_by_week(:created_at, format: "%a").group(:score).count
     assert_equal ({[1, "Sun"] => 1}), User.group(:score).group_by_week(:created_at, format: "%a").count
   end
+
+  def test_three_groups_with_groupdate_in_middle
+    create_user "2013-05-01", 1
+    create_user "2013-05-03", 1
+    expected = {
+      [1, Date.parse("2013-05-01"), "Andrew"] => 1,
+      [1, Date.parse("2013-05-02"), "Andrew"] => 0,
+      [1, Date.parse("2013-05-03"), "Andrew"] => 1
+    }
+    assert_equal expected, User.group(:score).group_by_day(:created_at).group(:name).count
+  end
+
+  def test_multiple_groups_series_false
+    create_user "2013-05-01", 1
+    create_user "2013-05-03", 2
+    expected = {
+      [1, Date.parse("2013-05-01")] => 1,
+      [2, Date.parse("2013-05-03")] => 1
+    }
+    assert_equal expected, User.group(:score).group_by_day(:created_at, series: false).order(:score).count
+  end
+
+  def test_hour_series_across_half_hour_dst
+    tz = ActiveSupport::TimeZone["Australia/Lord_Howe"]
+    range = tz.local(2025, 10, 5, 0)..tz.local(2025, 10, 5, 4)
+    sb = Groupdate::SeriesBuilder.new(
+      period: :hour, time_zone: tz, day_start: 0, week_start: 6, n_seconds: nil, range: range
+    )
+    keys = sb.generate({}, default_value: 0).keys
+    assert_equal [0, 1, 3, 4], keys.map(&:hour)
+    assert_equal [0, 0, 0, 0], keys.map(&:min)
+  end
 end
