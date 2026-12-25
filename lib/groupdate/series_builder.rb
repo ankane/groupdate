@@ -16,26 +16,38 @@ module Groupdate
       series = generate_series(data, multiple_groups, group_index)
       series = handle_multiple(data, series, multiple_groups, group_index)
 
-      verified_data = {}
-      series.each do |k|
-        verified_data[k] = data.delete(k)
-      end
-
-      unless entire_series?(series_default)
-        series = series.select { |k| verified_data[k] }
-      end
+      entire_series = entire_series?(series_default)
+      carry_forward = @options[:carry_forward]
+      has_format = options[:format]
+      to_date_period = !has_format && DATE_PERIODS.include?(period)
+      formatter = has_format ? key_format : nil
 
       value = 0
-      result = series.to_h do |k|
-        value = verified_data[k] || (@options[:carry_forward] && value) || default_value
+      result = {}
+      series.each do |k|
+        entry = data.delete(k)
+        if !entire_series && !entry
+          next
+        end
+
+        value = entry || (carry_forward && value) || default_value
         key =
           if multiple_groups
-            k[0...group_index] + [key_format.call(k[group_index])] + k[(group_index + 1)..-1]
+            if formatter
+              k[group_index] = formatter.call(k[group_index])
+            elsif to_date_period
+              k[group_index] = k[group_index].to_date
+            end
+            k
+          elsif formatter
+            formatter.call(k)
+          elsif to_date_period
+            k.to_date
           else
-            key_format.call(k)
+            k
           end
 
-        [key, value]
+        result[key] = value
       end
 
       result
@@ -186,27 +198,35 @@ module Groupdate
             time_range
           else
             # use first and last values
-            sorted_keys =
-              if multiple_groups
-                data.keys.map { |k| k[group_index] }.sort
+            min_key = nil
+            max_key = nil
+            has_keys = false
+            data.each_key do |k|
+              v = multiple_groups ? k[group_index] : k
+              if !has_keys
+                min_key = max_key = v
+                has_keys = true
               else
-                data.keys.sort
+                min_key = v if v < min_key
+                max_key = v if v > max_key
               end
+            end
 
             if time_range.is_a?(Range)
-              if sorted_keys.any?
+              if has_keys
                 if time_range.begin
-                  time_range.begin..sorted_keys.last
+                  time_range.begin..max_key
                 else
-                  Range.new(sorted_keys.first, time_range.end, time_range.exclude_end?)
+                  Range.new(min_key, time_range.end, time_range.exclude_end?)
                 end
               else
                 nil..nil
               end
             else
-              tr = sorted_keys.first..sorted_keys.last
-              if options[:current] == false && sorted_keys.any? && round_time(now) >= tr.last
-                tr = tr.first...round_time(now)
+              tr = min_key..max_key
+              if options[:current] == false && has_keys
+                rounded_now = round_time(now)
+                tr = tr.first...rounded_now if rounded_now >= tr.last
               end
               tr
             end
@@ -219,9 +239,22 @@ module Groupdate
 
           last_step = series.last
           day_start_hour = day_start / 3600
+          check_round =
+            case period
+            when :hour then :hour
+            when :minute then :minute
+            when :second, :custom then nil
+            else :day
+            end
           loop do
             next_step = last_step + step
-            next_step = round_time(next_step) if next_step.hour != day_start_hour # add condition to speed up
+            if check_round == :day
+              next_step = round_time(next_step) if next_step.hour != day_start_hour # add condition to speed up
+            elsif check_round == :hour
+              next_step = round_time(next_step) if next_step.min != 0
+            elsif check_round == :minute
+              next_step = round_time(next_step) if next_step.sec != 0
+            end
             break unless time_range.cover?(next_step)
 
             if next_step == last_step
@@ -282,15 +315,43 @@ module Groupdate
       end
     end
 
+    DATE_PERIODS = %i[day week month quarter year].freeze
+    private_constant :DATE_PERIODS
+
     def handle_multiple(data, series, multiple_groups, group_index)
       reverse = options[:reverse]
 
       if multiple_groups
-        keys = data.keys.map { |k| k[0...group_index] + k[(group_index + 1)..-1] }.uniq
-        series = series.to_a.reverse if reverse
-        keys.flat_map do |k|
-          series.map { |s| k[0...group_index] + [s] + k[group_index..-1] }
+        seen = {}
+        keys = []
+        data.each_key do |k|
+          other = k.dup
+          other.delete_at(group_index)
+          unless seen.key?(other)
+            seen[other] = true
+            keys << other
+          end
         end
+
+        series = series.to_a.reverse if reverse
+        result = []
+        keys.each do |k|
+          if k.size == 1
+            k0 = k[0]
+            if group_index == 1
+              series.each { |s| result << [k0, s] }
+            else
+              series.each { |s| result << [s, k0] }
+            end
+          else
+            series.each do |s|
+              row = k.dup
+              row.insert(group_index, s)
+              result << row
+            end
+          end
+        end
+        result
       elsif reverse
         series.to_a.reverse
       else
